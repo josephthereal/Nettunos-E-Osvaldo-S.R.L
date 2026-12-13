@@ -142,6 +142,8 @@ async def security(request: web.Request, handler):
         response = await handler(request)
     except web.HTTPException as exc:
         response = exc
+    if request.path.startswith("/static/img/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=86400")
     for key, value in SECURITY_HEADERS.items():
         response.headers.setdefault(key, value)
     if isinstance(response, web.HTTPException):
