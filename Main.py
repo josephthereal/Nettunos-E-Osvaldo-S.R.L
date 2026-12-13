@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import discord
 from discord import app_commands
@@ -12,7 +13,19 @@ from Config import ATTIVITA, SERVER_MAIN_ID
 load_dotenv()
 
 
+COGS = ("contabilita", "ticket", "chi_siamo", "status")
+
+
 class ContabilitaBot(commands.Bot):
+    async def load_cogs(self):
+        # Trova i file in Cogs/ ignorando maiuscole/minuscole: su Windows "Ticket.py" e
+        # "ticket.py" sono uguali, su Linux (Render) no.
+        files = {f.stem.lower(): f.stem for f in (Path(__file__).parent / "Cogs").glob("*.py")}
+        for name in COGS:
+            if name not in files:
+                raise RuntimeError(f"File Cogs/{name}.py non trovato")
+            await self.load_extension(f"Cogs.{files[name]}")
+
     async def setup_hook(self):
         database_url = os.getenv("DATABASE_URL")
         if not database_url:
@@ -20,10 +33,7 @@ class ContabilitaBot(commands.Bot):
         self.db = Database(database_url)
         await self.db.open()
         self.web_runner = await start_web(self)
-        await self.load_extension("Cogs.Contabilita")
-        await self.load_extension("Cogs.Ticket")
-        await self.load_extension("Cogs.Chi_Siamo")
-        await self.load_extension("Cogs.Status")
+        await self.load_cogs()
         commands = {command.name: command for command in self.tree.get_commands()}
         activity_command_names = {"fatturato_s_e_o"}
         for guild_id in [SERVER_MAIN_ID, *ATTIVITA.keys()]:
