@@ -124,7 +124,7 @@ def page(name: str, **replace) -> web.Response:
 async def security(request: web.Request, handler):
     app = request.app
     auth: Auth = app["auth"]
-    public = request.path.startswith(("/login", "/auth/", "/static/"))
+    public = request.path == "/health" or request.path.startswith(("/login", "/auth/", "/static/"))
     session = auth.get_session(request.cookies.get(COOKIE))
     if session and session.get("uid") and time.time() - session["checked"] > RECHECK_SECONDS:
         allowed = await has_access(app["bot"], session["uid"])
@@ -253,6 +253,11 @@ async def api_me(request: web.Request):
 
 async def index(request: web.Request):
     return page("index.html")
+
+
+async def health(request: web.Request):
+    """Controllo di salute per UptimeRobot: risponde sempre "ok", senza toccare il database."""
+    return web.Response(text="ok", content_type="text/plain")
 
 
 def activity_name(guild_id: int, fallback: str) -> str:
@@ -398,7 +403,7 @@ async def start_web(bot):
     app = web.Application(middlewares=[security])
     app["bot"], app["auth"], app["oauth"] = bot, Auth(password, secure), oauth
     app.add_routes([
-        web.get("/", index), web.get("/login", login_page), web.post("/login", login_submit),
+        web.get("/", index), web.get("/health", health), web.get("/login", login_page), web.post("/login", login_submit),
         web.get("/auth/discord", oauth_start), web.get("/auth/callback", oauth_callback),
         web.post("/logout", logout), web.get("/api/me", api_me), web.get("/api/summary", api_summary),
         web.get("/api/reports", api_reports), web.get("/api/export.csv", api_export),

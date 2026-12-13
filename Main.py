@@ -21,9 +21,9 @@ class ContabilitaBot(commands.Bot):
         await self.db.open()
         self.web_runner = await start_web(self)
         await self.load_extension("Cogs.Contabilita")
-        await self.load_extension("Cogs.ticket")
-        await self.load_extension("Cogs.chi_siamo")
-        await self.load_extension("Cogs.status")
+        await self.load_extension("Cogs.Ticket")
+        await self.load_extension("Cogs.Chi_Siamo")
+        await self.load_extension("Cogs.Status")
         commands = {command.name: command for command in self.tree.get_commands()}
         activity_command_names = {"fatturato_s_e_o"}
         for guild_id in [SERVER_MAIN_ID, *ATTIVITA.keys()]:
@@ -53,6 +53,8 @@ class ContabilitaBot(commands.Bot):
 
 
 intents = discord.Intents.default()
+# Serve per leggere il testo dei messaggi (es. nei transcript dei ticket).
+# Va attivato anche nel Developer Portal -> Bot -> Message Content Intent.
 intents.message_content = True
 bot = ContabilitaBot(command_prefix="!", intents=intents)
 
