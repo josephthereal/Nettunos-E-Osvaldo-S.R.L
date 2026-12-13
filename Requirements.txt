@@ -1,5 +1,5 @@
 discord.py>=2.4,<3
-aiosqlite>=0.20
+asyncpg>=0.29
 python-dotenv>=1.0
 tzdata
 aiohttp>=3.9

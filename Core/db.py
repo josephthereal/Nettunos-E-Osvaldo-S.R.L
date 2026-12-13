@@ -1,129 +1,146 @@
 import os
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-import aiosqlite
+import asyncpg
+
+
+def _prepare_dsn(url: str) -> tuple[str, bool]:
+    """Pulisce l'URL di Neon: toglie i parametri che asyncpg non capisce
+    (channel_binding, sslmode) e dice se serve SSL."""
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query))
+    sslmode = query.pop("sslmode", "require")
+    query.pop("channel_binding", None)
+    dsn = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+    return dsn, sslmode != "disable"
 
 
 class Database:
-    def __init__(self, path):
-        self.path = path
-        self.conn = None
+    def __init__(self, url):
+        self.url = url
+        self.pool = None
 
     async def open(self):
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        self.conn = await aiosqlite.connect(self.path)
-        self.conn.row_factory = aiosqlite.Row
-        await self.conn.execute("PRAGMA foreign_keys = ON")
-        await self.conn.executescript("""
+        dsn, use_ssl = _prepare_dsn(self.url)
+        self.pool = await asyncpg.create_pool(
+            dsn,
+            ssl="require" if use_ssl else None,
+            min_size=1,
+            max_size=5,
+            command_timeout=30,
+            # Neon sospende le connessioni inattive: le rinnoviamo prima.
+            max_inactive_connection_lifetime=240,
+            # Compatibile anche con l'endpoint "pooled" (pgbouncer) di Neon.
+            statement_cache_size=0,
+        )
+        await self.pool.execute("""
             CREATE TABLE IF NOT EXISTS destinations (
-                guild_id INTEGER PRIMARY KEY,
-                channel_id INTEGER NOT NULL,
-                configured_by INTEGER NOT NULL,
-                configured_at TEXT NOT NULL DEFAULT (datetime('now'))
+                guild_id BIGINT PRIMARY KEY,
+                channel_id BIGINT NOT NULL,
+                configured_by BIGINT NOT NULL,
+                configured_at TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'utc')
             );
             CREATE TABLE IF NOT EXISTS reports (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                guild_id BIGINT NOT NULL,
                 activity TEXT NOT NULL,
-                revenue_cents INTEGER NOT NULL CHECK(revenue_cents >= 0),
-                tax_cents INTEGER NOT NULL CHECK(tax_cents >= 0),
-                tax_paid INTEGER NOT NULL CHECK(tax_paid IN (0,1)),
-                user_id INTEGER NOT NULL,
-                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                revenue_cents BIGINT NOT NULL CHECK(revenue_cents >= 0),
+                tax_cents BIGINT NOT NULL CHECK(tax_cents >= 0),
+                tax_paid SMALLINT NOT NULL CHECK(tax_paid IN (0,1)),
+                user_id BIGINT NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'utc')
             );
             CREATE TABLE IF NOT EXISTS ticket_settings (
-                guild_id INTEGER NOT NULL,
+                guild_id BIGINT NOT NULL,
                 setting_key TEXT NOT NULL,
                 setting_value TEXT NOT NULL,
                 PRIMARY KEY (guild_id, setting_key)
             );
             CREATE TABLE IF NOT EXISTS tickets (
-                channel_id INTEGER PRIMARY KEY,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
+                channel_id BIGINT PRIMARY KEY,
+                guild_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
                 kind TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'open',
-                claimed_by INTEGER,
+                claimed_by BIGINT,
                 priority TEXT NOT NULL DEFAULT 'normale',
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                closed_at TEXT
+                created_at TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
+                closed_at TIMESTAMP
             );
         """)
-        await self.conn.commit()
+
+    # Helper generici (usati anche dal sito web). Placeholder: $1, $2, ...
+    async def fetch(self, sql, *args):
+        return await self.pool.fetch(sql, *args)
+
+    async def fetchrow(self, sql, *args):
+        return await self.pool.fetchrow(sql, *args)
+
+    async def fetchval(self, sql, *args):
+        return await self.pool.fetchval(sql, *args)
+
+    async def execute(self, sql, *args):
+        return await self.pool.execute(sql, *args)
 
     async def set_destination(self, guild_id, channel_id, user_id):
-        await self.conn.execute("""INSERT INTO destinations(guild_id, channel_id, configured_by)
-            VALUES(?,?,?) ON CONFLICT(guild_id) DO UPDATE SET
+        await self.execute("""INSERT INTO destinations(guild_id, channel_id, configured_by)
+            VALUES($1,$2,$3) ON CONFLICT(guild_id) DO UPDATE SET
             channel_id=excluded.channel_id, configured_by=excluded.configured_by,
-            configured_at=datetime('now')""", (guild_id, channel_id, user_id))
-        await self.conn.commit()
+            configured_at=(now() AT TIME ZONE 'utc')""", guild_id, channel_id, user_id)
 
     async def get_destination(self, guild_id):
-        cur = await self.conn.execute("SELECT channel_id FROM destinations WHERE guild_id=?", (guild_id,))
-        row = await cur.fetchone()
-        return row["channel_id"] if row else None
+        return await self.fetchval("SELECT channel_id FROM destinations WHERE guild_id=$1", guild_id)
 
     async def add_report(self, guild_id, activity, revenue_cents, tax_cents, tax_paid, user_id):
-        cur = await self.conn.execute("""INSERT INTO reports
+        return await self.fetchval("""INSERT INTO reports
             (guild_id,activity,revenue_cents,tax_cents,tax_paid,user_id)
-            VALUES(?,?,?,?,?,?)""", (guild_id, activity, revenue_cents, tax_cents, int(tax_paid), user_id))
-        await self.conn.commit()
-        return cur.lastrowid
+            VALUES($1,$2,$3,$4,$5,$6) RETURNING id""",
+            guild_id, activity, revenue_cents, tax_cents, int(tax_paid), user_id)
 
     async def totals(self):
-        cur = await self.conn.execute("""SELECT guild_id, activity, COUNT(*) AS reports,
-            SUM(revenue_cents) AS revenue,
-            SUM(CASE WHEN tax_paid=1 THEN tax_cents ELSE 0 END) AS paid,
-            SUM(CASE WHEN tax_paid=0 THEN tax_cents ELSE 0 END) AS due
+        return await self.fetch("""SELECT guild_id, activity, COUNT(*) AS reports,
+            SUM(revenue_cents)::BIGINT AS revenue,
+            COALESCE(SUM(CASE WHEN tax_paid=1 THEN tax_cents ELSE 0 END), 0)::BIGINT AS paid,
+            COALESCE(SUM(CASE WHEN tax_paid=0 THEN tax_cents ELSE 0 END), 0)::BIGINT AS due
             FROM reports GROUP BY guild_id, activity ORDER BY activity""")
-        return await cur.fetchall()
 
     async def set_ticket_setting(self, guild_id, key, value):
-        await self.conn.execute("""INSERT INTO ticket_settings(guild_id,setting_key,setting_value)
-            VALUES(?,?,?) ON CONFLICT(guild_id,setting_key) DO UPDATE SET
-            setting_value=excluded.setting_value""", (guild_id, key, str(value)))
-        await self.conn.commit()
+        await self.execute("""INSERT INTO ticket_settings(guild_id,setting_key,setting_value)
+            VALUES($1,$2,$3) ON CONFLICT(guild_id,setting_key) DO UPDATE SET
+            setting_value=excluded.setting_value""", guild_id, key, str(value))
 
     async def get_ticket_setting(self, guild_id, key, default=None):
-        cur = await self.conn.execute(
-            "SELECT setting_value FROM ticket_settings WHERE guild_id=? AND setting_key=?",
-            (guild_id, key),
-        )
-        row = await cur.fetchone()
-        return row["setting_value"] if row else default
+        value = await self.fetchval(
+            "SELECT setting_value FROM ticket_settings WHERE guild_id=$1 AND setting_key=$2",
+            guild_id, key)
+        return value if value is not None else default
 
     async def count_open_tickets(self, guild_id, user_id, kind):
-        cur = await self.conn.execute("""SELECT COUNT(*) AS count FROM tickets
-            WHERE guild_id=? AND user_id=? AND kind=? AND status='open'""",
-            (guild_id, user_id, kind))
-        row = await cur.fetchone()
-        return row["count"]
+        return await self.fetchval("""SELECT COUNT(*) FROM tickets
+            WHERE guild_id=$1 AND user_id=$2 AND kind=$3 AND status='open'""",
+            guild_id, user_id, kind)
 
     async def create_ticket(self, channel_id, guild_id, user_id, kind):
-        await self.conn.execute("""INSERT INTO tickets(channel_id,guild_id,user_id,kind)
-            VALUES(?,?,?,?)""", (channel_id, guild_id, user_id, kind))
-        await self.conn.commit()
+        await self.execute("""INSERT INTO tickets(channel_id,guild_id,user_id,kind)
+            VALUES($1,$2,$3,$4)""", channel_id, guild_id, user_id, kind)
 
     async def get_ticket(self, channel_id):
-        cur = await self.conn.execute("SELECT * FROM tickets WHERE channel_id=?", (channel_id,))
-        return await cur.fetchone()
+        return await self.fetchrow("SELECT * FROM tickets WHERE channel_id=$1", channel_id)
 
     async def claim_ticket(self, channel_id, user_id):
-        cur = await self.conn.execute("""UPDATE tickets SET claimed_by=?
-            WHERE channel_id=? AND status='open' AND claimed_by IS NULL""",
-            (user_id, channel_id))
-        await self.conn.commit()
-        return cur.rowcount == 1
+        status = await self.execute("""UPDATE tickets SET claimed_by=$1
+            WHERE channel_id=$2 AND status='open' AND claimed_by IS NULL""",
+            user_id, channel_id)
+        return status == "UPDATE 1"
 
     async def set_ticket_priority(self, channel_id, priority):
-        await self.conn.execute("UPDATE tickets SET priority=? WHERE channel_id=? AND status='open'",
-                                (priority, channel_id))
-        await self.conn.commit()
+        await self.execute("UPDATE tickets SET priority=$1 WHERE channel_id=$2 AND status='open'",
+                           priority, channel_id)
 
     async def close_ticket(self, channel_id):
-        await self.conn.execute("""UPDATE tickets SET status='closed', closed_at=datetime('now')
-            WHERE channel_id=? AND status='open'""", (channel_id,))
-        await self.conn.commit()
+        await self.execute("""UPDATE tickets SET status='closed', closed_at=(now() AT TIME ZONE 'utc')
+            WHERE channel_id=$1 AND status='open'""", channel_id)
 
     async def close(self):
-        if self.conn:
-            await self.conn.close()
+        if self.pool:
+            await self.pool.close()

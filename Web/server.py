@@ -1,5 +1,6 @@
 """Gestionale web N&O S.R.L.: dashboard contabile in sola lettura, collegata al database del bot."""
 import csv
+import datetime
 import hashlib
 import hmac
 import io
@@ -257,12 +258,13 @@ def activity_name(guild_id: int, fallback: str) -> str:
 
 
 async def api_summary(request: web.Request):
-    conn = request.app["bot"].db.conn
-    cur = await conn.execute("""SELECT guild_id, COUNT(*) AS reports, SUM(revenue_cents) AS revenue,
-        SUM(CASE WHEN tax_paid=1 THEN tax_cents ELSE 0 END) AS paid,
-        SUM(CASE WHEN tax_paid=0 THEN tax_cents ELSE 0 END) AS due,
-        MAX(created_at) AS last FROM reports GROUP BY guild_id""")
-    rows = {r["guild_id"]: r for r in await cur.fetchall()}
+    db = request.app["bot"].db
+    rows = {r["guild_id"]: r for r in await db.fetch("""SELECT guild_id, COUNT(*) AS reports,
+        SUM(revenue_cents)::BIGINT AS revenue,
+        SUM(CASE WHEN tax_paid=1 THEN tax_cents ELSE 0 END)::BIGINT AS paid,
+        SUM(CASE WHEN tax_paid=0 THEN tax_cents ELSE 0 END)::BIGINT AS due,
+        to_char(MAX(created_at), 'YYYY-MM-DD HH24:MI:SS') AS last
+        FROM reports GROUP BY guild_id""")}
     activities = []
     for guild_id, name in ATTIVITA.items():
         r = rows.get(guild_id)
@@ -272,14 +274,14 @@ async def api_summary(request: web.Request):
             "paid": (r["paid"] or 0) if r else 0, "due": (r["due"] or 0) if r else 0,
             "last": r["last"] if r else None,
         })
-    cur = await conn.execute("""SELECT strftime('%Y-%m', created_at) AS month, guild_id,
-        SUM(revenue_cents) AS revenue FROM reports GROUP BY month, guild_id ORDER BY month""")
     monthly = [{"month": r["month"], "id": str(r["guild_id"]), "revenue": r["revenue"]}
-               for r in await cur.fetchall()]
-    cur = await conn.execute("""SELECT date(created_at) AS day, SUM(revenue_cents) AS revenue,
-        SUM(tax_cents) AS tax FROM reports WHERE created_at >= datetime('now','-30 days')
-        GROUP BY day ORDER BY day""")
-    daily = [{"day": r["day"], "revenue": r["revenue"], "tax": r["tax"]} for r in await cur.fetchall()]
+               for r in await db.fetch("""SELECT to_char(created_at, 'YYYY-MM') AS month, guild_id,
+        SUM(revenue_cents)::BIGINT AS revenue FROM reports GROUP BY month, guild_id ORDER BY month""")]
+    daily = [{"day": r["day"], "revenue": r["revenue"], "tax": r["tax"]}
+             for r in await db.fetch("""SELECT to_char(created_at, 'YYYY-MM-DD') AS day,
+        SUM(revenue_cents)::BIGINT AS revenue, SUM(tax_cents)::BIGINT AS tax FROM reports
+        WHERE created_at >= (now() AT TIME ZONE 'utc') - interval '30 days'
+        GROUP BY day ORDER BY day""")]
     return web.json_response({"activities": activities, "monthly": monthly, "daily": daily})
 
 
@@ -287,17 +289,21 @@ def build_filters(query) -> tuple[str, list]:
     where, args = [], []
     activity = query.get("activity", "")
     if activity.isdigit() and int(activity) in ATTIVITA:
-        where.append("guild_id=?")
         args.append(int(activity))
+        where.append(f"guild_id=${len(args)}")
     status = query.get("status", "")
     if status in ("paid", "due"):
-        where.append("tax_paid=?")
         args.append(1 if status == "paid" else 0)
+        where.append(f"tax_paid=${len(args)}")
     for key, op in (("from", ">="), ("to", "<=")):
         value = query.get(key, "")
         if DATE_RE.match(value):
-            where.append(f"date(created_at){op}?")
-            args.append(value)
+            try:
+                day = datetime.date.fromisoformat(value)
+            except ValueError:
+                continue
+            args.append(day)
+            where.append(f"created_at::date{op}${len(args)}")
     return (" WHERE " + " AND ".join(where)) if where else "", args
 
 
@@ -313,18 +319,19 @@ def user_label(bot, user_id: int) -> str:
 async def fetch_reports(request: web.Request, limit: int | None, offset: int = 0):
     bot = request.app["bot"]
     where, args = build_filters(request.query)
-    sql = (f"SELECT id, guild_id, activity, revenue_cents, tax_cents, tax_paid, user_id, created_at "
+    sql = (f"SELECT id, guild_id, activity, revenue_cents, tax_cents, tax_paid, user_id, "
+           f"to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at "
            f"FROM reports{where} ORDER BY id DESC")
     params = list(args)
     if limit is not None:
-        sql += " LIMIT ? OFFSET ?"
+        sql += f" LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
         params += [limit, offset]
-    cur = await bot.db.conn.execute(sql, params)
+    fetched = await bot.db.fetch(sql, *params)
     return [{
         "id": r["id"], "activity": activity_name(r["guild_id"], r["activity"]),
         "revenue": r["revenue_cents"], "tax": r["tax_cents"], "paid": bool(r["tax_paid"]),
         "user": user_label(bot, r["user_id"]), "created_at": r["created_at"],
-    } for r in await cur.fetchall()], where, args
+    } for r in fetched], where, args
 
 
 async def api_reports(request: web.Request):
@@ -335,11 +342,10 @@ async def api_reports(request: web.Request):
             return default
     limit, offset = num("limit", 25, 1, 100), num("offset", 0, 0, 10**9)
     rows, where, args = await fetch_reports(request, limit, offset)
-    cur = await request.app["bot"].db.conn.execute(
-        f"""SELECT COUNT(*) AS n, SUM(revenue_cents) AS revenue,
-        SUM(CASE WHEN tax_paid=1 THEN tax_cents ELSE 0 END) AS paid,
-        SUM(CASE WHEN tax_paid=0 THEN tax_cents ELSE 0 END) AS due FROM reports{where}""", args)
-    t = await cur.fetchone()
+    t = await request.app["bot"].db.fetchrow(
+        f"""SELECT COUNT(*) AS n, SUM(revenue_cents)::BIGINT AS revenue,
+        SUM(CASE WHEN tax_paid=1 THEN tax_cents ELSE 0 END)::BIGINT AS paid,
+        SUM(CASE WHEN tax_paid=0 THEN tax_cents ELSE 0 END)::BIGINT AS due FROM reports{where}""", *args)
     return web.json_response({
         "rows": rows, "total": t["n"],
         "sums": {"revenue": t["revenue"] or 0, "paid": t["paid"] or 0, "due": t["due"] or 0},
@@ -371,9 +377,11 @@ async def start_web(bot):
     password = os.getenv("WEB_PASSWORD", "")
     client_id = os.getenv("DISCORD_CLIENT_ID") or str(getattr(bot, "application_id", "") or "")
     client_secret = os.getenv("DISCORD_CLIENT_SECRET", "")
-    host = os.getenv("WEB_HOST", "127.0.0.1")
-    port = int(os.getenv("WEB_PORT", "8080"))
-    base_url = os.getenv("WEB_BASE_URL", f"http://localhost:{port}").rstrip("/")
+    # Su Render la porta arriva da sola nella variabile PORT; in locale si usa 8080.
+    host = "0.0.0.0"
+    port = int(os.getenv("PORT", "8080"))
+    base_url = (os.getenv("WEB_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL")
+                or f"http://localhost:{port}").rstrip("/")
     secure = base_url.startswith("https://") or os.getenv("WEB_HTTPS", "0") == "1"
     oauth = None
     if client_id and client_secret:

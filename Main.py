@@ -14,7 +14,10 @@ load_dotenv()
 
 class ContabilitaBot(commands.Bot):
     async def setup_hook(self):
-        self.db = Database(os.getenv("DATABASE_PATH", "data/contabilita.sqlite3"))
+        database_url = os.getenv("DATABASE_URL")
+        if not database_url:
+            raise RuntimeError("Imposta DATABASE_URL (stringa di connessione di Neon)")
+        self.db = Database(database_url)
         await self.db.open()
         self.web_runner = await start_web(self)
         await self.load_extension("Cogs.Contabilita")
