@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Contabilità · N&amp;O S.R.L.</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">N&amp;O</span><div><strong>N&amp;O S.R.L.</strong><small>Contabilità</small></div></div>
+    <nav>
+      <a href="#/" data-nav="overview">Panoramica</a>
+      <a href="#/report" data-nav="reports">Report</a>
+    </nav>
+    <div class="account">
+      <div class="account-main">
+        <span class="avatar" id="acc-avatar"></span>
+        <div class="account-id"><strong id="acc-name">…</strong><small id="acc-user"></small></div>
+      </div>
+      <dl class="account-meta">
+        <dt>Ruolo</dt><dd id="acc-role">—</dd>
+        <dt>Permessi</dt><dd>Sola lettura</dd>
+        <dt>Sessione</dt><dd id="acc-exp">—</dd>
+      </dl>
+      <div class="account-actions">
+        <button class="btn btn-sm" id="theme" type="button" title="Cambia tema (Auto / Chiaro / Scuro)">◐ Auto</button>
+        <form method="post" action="/logout"><button class="btn btn-sm btn-exit" type="submit">Esci</button></form>
+      </div>
+    </div>
+  </aside>
+
+  <main class="content">
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">Panoramica</h1>
+        <p class="muted" id="page-sub"></p>
+      </div>
+      <div class="topbar-actions">
+        <span class="muted" id="updated"></span>
+        <button class="btn" id="refresh" type="button">Aggiorna</button>
+      </div>
+    </header>
+
+    <section id="view-overview" hidden>
+      <div class="kpis" id="kpis"></div>
+      <div class="grid-2">
+        <article class="card"><h2>Fatturato mensile per attività</h2><div class="chart-box"><canvas id="chart-monthly"></canvas></div><p class="empty" id="empty-monthly" hidden>Nessun dato registrato.</p></article>
+        <article class="card"><h2>Quota di fatturato</h2><div class="chart-box"><canvas id="chart-share"></canvas></div><p class="empty" id="empty-share" hidden>Nessun dato registrato.</p></article>
+      </div>
+      <article class="card"><h2>Ultimi 30 giorni</h2><div class="chart-box chart-short"><canvas id="chart-daily"></canvas></div><p class="empty" id="empty-daily" hidden>Nessun report negli ultimi 30 giorni.</p></article>
+      <h2 class="section-title">Attività</h2>
+      <div class="activities" id="activities"></div>
+    </section>
+
+    <section id="view-reports" hidden>
+      <form class="filters card" id="filters">
+        <label>Attività<select name="activity" id="f-activity"><option value="">Tutte</option></select></label>
+        <label>Stato tassa<select name="status"><option value="">Tutti</option><option value="due">Da pagare</option><option value="paid">Pagata</option></select></label>
+        <label>Dal<input type="date" name="from"></label>
+        <label>Al<input type="date" name="to"></label>
+        <div class="filter-actions">
+          <button class="btn btn-primary" type="submit">Applica</button>
+          <button class="btn" type="reset" id="reset">Azzera</button>
+          <a class="btn" id="export" href="/api/export.csv">Esporta CSV</a>
+        </div>
+      </form>
+      <div class="kpis kpis-compact" id="report-sums"></div>
+      <article class="card table-card">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>Data</th><th>Attività</th><th class="num">Fatturato</th><th class="num">Tassa 5%</th><th>Stato</th><th>Inserito da</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p class="empty" id="empty-rows" hidden>Nessun report corrisponde ai filtri.</p>
+        <div class="pager">
+          <span class="muted" id="pager-info"></span>
+          <div><button class="btn" id="prev" type="button">‹ Precedente</button> <button class="btn" id="next" type="button">Successiva ›</button></div>
+        </div>
+      </article>
+    </section>
+  </main>
+</div>
+<script src="/static/chart.umd.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
