@@ -5,14 +5,14 @@ from discord.ext import commands, tasks
 
 # Discord mostra "Sta guardando" davanti al testo.
 STATUS = [
-    "L'Underground",
-    "La Rimozione",
-    "La Weazel News",
-    "Il Concessionario Moto",
-    "Il Pearls",
-    "Il Mirror Hotel & Restourant",
+    "Sta Controllando L'Underground",
+    "Sta Controllando La Rimozione",
+    "Sta Controllando La Weazel News",
+    "Sta Controllando Il Concessionario Moto",
+    "Sta Controllando Il Pearls",
+    "Sta Controllando Il Mirror Hotel & Restourant",
 ]
-CAMBIO_SECONDI = 60
+CAMBIO_SECONDI = 10
 
 
 class Status(commands.Cog):
