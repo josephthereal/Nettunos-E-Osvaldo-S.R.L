@@ -13,7 +13,7 @@ from Config import ATTIVITA, SERVER_MAIN_ID
 load_dotenv()
 
 
-COGS = ("contabilita", "ticket", "chi_siamo", "status")
+COGS = ("contabilita", "ticket", "chi_siamo", "status", "benvenuto")
 
 
 class ContabilitaBot(commands.Bot):
@@ -66,6 +66,9 @@ intents = discord.Intents.default()
 # Serve per leggere il testo dei messaggi (es. nei transcript dei ticket).
 # Va attivato anche nel Developer Portal -> Bot -> Message Content Intent.
 intents.message_content = True
+# Serve per on_member_join / on_member_remove (benvenuto e arrivederci).
+# Va attivato anche nel Developer Portal -> Bot -> Server Members Intent.
+intents.members = True
 bot = ContabilitaBot(command_prefix="!", intents=intents)
 
 

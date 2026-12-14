@@ -14,3 +14,9 @@ ATTIVITA = {
 
 # Ruolo necessario nel server principale per entrare nel gestionale web.
 ROLE_ACCESSO_WEB = 1581619365843836938
+
+# Benvenuto / Arrivederci nel server principale.
+CANALE_BENVENUTO = 1581294351684735046
+CANALE_ARRIVEDERCI = 1581298922846945420
+# Ruolo assegnato automaticamente a chi entra nel server.
+ROLE_INGRESSO = 1581294053037838336
